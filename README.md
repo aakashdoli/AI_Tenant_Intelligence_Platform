@@ -2,6 +2,14 @@
 
 Production-shaped AI tenant support and knowledge intelligence platform with a Go API gateway, Python AI service, PostgreSQL, Redis, Qdrant, and Next.js frontend.
 
+## Screenshots
+
+### Chat Interface
+![TenantIQ Chat UI](docs/screenshots/tenantiq-chat-ui.png)
+
+### Qdrant Vector Store — `tenantiq_docs` Collection
+![Qdrant Collections Dashboard](docs/screenshots/qdrant-collections.png)
+
 ## Architecture
 
 - `backend`: Gin API gateway for auth, routing, uploads, chat streaming proxy, analytics, health, structured logs, and metrics.
