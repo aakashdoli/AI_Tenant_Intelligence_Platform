@@ -1,0 +1,227 @@
+name: Deploy to Azure
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  ACR_NAME: tenantiqregistry
+  ACR_LOGIN_SERVER: tenantiqregistry.azurecr.io
+  TF_WORKING_DIR: infra/terraform/azure
+
+jobs:
+  # ─────────────────────────────────────────────
+  # Job 1: Integration test with Docker Compose
+  # ─────────────────────────────────────────────
+  test:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create .env from example
+        run: |
+          cp .env.example .env
+          # Patch required non-secret values for CI
+          sed -i 's|^OPENAI_API_KEY=.*|OPENAI_API_KEY=sk-test-placeholder|' .env || true
+          sed -i 's|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=sk-ant-placeholder|' .env || true
+
+      - name: Start Docker Compose stack
+        run: docker compose up -d --build
+
+      - name: Wait for backend health endpoint
+        run: |
+          echo "Waiting 30 seconds for services to become ready..."
+          sleep 30
+
+      - name: Verify backend health check returns HTTP 200
+        run: |
+          HTTP_STATUS=$(curl --silent --output /dev/null --write-out "%{http_code}" \
+            --retry 5 --retry-delay 5 --retry-all-errors \
+            http://localhost:18080/health)
+          echo "Backend /health returned: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" != "200" ]; then
+            echo "Health check failed with status $HTTP_STATUS"
+            docker compose logs backend
+            exit 1
+          fi
+          echo "Health check passed."
+
+      - name: Collect container logs on failure
+        if: failure()
+        run: |
+          echo "=== backend logs ===" && docker compose logs backend || true
+          echo "=== ai-service logs ===" && docker compose logs ai-service || true
+          echo "=== postgres logs ===" && docker compose logs postgres || true
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+
+  # ─────────────────────────────────────────────
+  # Job 2: Build & Push to ACR (main only)
+  # ─────────────────────────────────────────────
+  build-and-push:
+    name: Build and Push Images to ACR
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    outputs:
+      backend_image: ${{ steps.image-uris.outputs.backend_image }}
+      ai_service_image: ${{ steps.image-uris.outputs.ai_service_image }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          creds: |
+            {
+              "clientId": "${{ secrets.AZURE_CLIENT_ID }}",
+              "clientSecret": "${{ secrets.AZURE_CLIENT_SECRET }}",
+              "subscriptionId": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
+              "tenantId": "${{ secrets.AZURE_TENANT_ID }}"
+            }
+
+      - name: Login to Azure Container Registry
+        run: |
+          az acr login --name ${{ env.ACR_NAME }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/backend:${{ github.sha }}
+            ${{ env.ACR_LOGIN_SERVER }}/backend:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push ai-service image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./ai-service
+          file: ./ai-service/Dockerfile
+          push: true
+          tags: |
+            ${{ env.ACR_LOGIN_SERVER }}/ai-service:${{ github.sha }}
+            ${{ env.ACR_LOGIN_SERVER }}/ai-service:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Output image URIs
+        id: image-uris
+        run: |
+          BACKEND_IMAGE="${{ env.ACR_LOGIN_SERVER }}/backend:${{ github.sha }}"
+          AI_SERVICE_IMAGE="${{ env.ACR_LOGIN_SERVER }}/ai-service:${{ github.sha }}"
+          echo "backend_image=${BACKEND_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "ai_service_image=${AI_SERVICE_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "Backend image: ${BACKEND_IMAGE}"
+          echo "AI service image: ${AI_SERVICE_IMAGE}"
+
+  # ─────────────────────────────────────────────
+  # Job 3: Deploy via Terraform (main only)
+  # ─────────────────────────────────────────────
+  deploy:
+    name: Deploy Infrastructure and Services
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    environment: production
+
+    env:
+      TF_VAR_backend_image: ${{ needs.build-and-push.outputs.backend_image }}
+      TF_VAR_ai_service_image: ${{ needs.build-and-push.outputs.ai_service_image }}
+      TF_VAR_db_admin_password: ${{ secrets.TF_VAR_db_admin_password }}
+      TF_VAR_jwt_secret: ${{ secrets.TF_VAR_jwt_secret }}
+      TF_VAR_openai_api_key: ${{ secrets.TF_VAR_openai_api_key }}
+      ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      ARM_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          creds: |
+            {
+              "clientId": "${{ secrets.AZURE_CLIENT_ID }}",
+              "clientSecret": "${{ secrets.AZURE_CLIENT_SECRET }}",
+              "subscriptionId": "${{ secrets.AZURE_SUBSCRIPTION_ID }}",
+              "tenantId": "${{ secrets.AZURE_TENANT_ID }}"
+            }
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.8.5"
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=tenantiq-tfstate-rg" \
+            -backend-config="storage_account_name=tenantiqtfstate" \
+            -backend-config="container_name=tfstate" \
+            -backend-config="key=tenantiq.terraform.tfstate"
+
+      - name: Terraform Validate
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform validate
+
+      - name: Terraform Plan
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform plan \
+            -var="qdrant_url=${{ vars.QDRANT_URL }}" \
+            -out=tfplan \
+            -detailed-exitcode
+        continue-on-error: true
+
+      - name: Terraform Apply
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply -auto-approve tfplan
+
+      - name: Show deployed Container App URLs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "======================================"
+          echo "  TenantIQ Deployment Complete"
+          echo "======================================"
+          BACKEND_URL=$(terraform output -raw backend_url 2>/dev/null || echo "not available")
+          AI_URL=$(terraform output -raw ai_service_url 2>/dev/null || echo "not available")
+          ACR=$(terraform output -raw acr_login_server 2>/dev/null || echo "not available")
+          PG=$(terraform output -raw postgres_fqdn 2>/dev/null || echo "not available")
+          STORAGE=$(terraform output -raw storage_account_name 2>/dev/null || echo "not available")
+          echo "Backend URL      : $BACKEND_URL"
+          echo "AI Service URL   : $AI_URL"
+          echo "ACR Login Server : $ACR"
+          echo "Postgres FQDN    : $PG"
+          echo "Storage Account  : $STORAGE"
+          echo "======================================"
+          echo "backend_url=${BACKEND_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "ai_service_url=${AI_URL}" >> "$GITHUB_STEP_SUMMARY"

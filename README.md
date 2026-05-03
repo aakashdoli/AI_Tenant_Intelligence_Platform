@@ -129,3 +129,80 @@ The `.github/workflows/deploy.yml` pipeline runs automatically on every push to 
 |---------------|-----------------------|
 | `QDRANT_URL`  | Qdrant Cloud URL      |
 | `REDIS_URL`   | Redis connection URL  |
+
+---
+
+## Azure Deployment
+
+TenantIQ can also be deployed to Microsoft Azure using Terraform. All Azure infrastructure is defined in `infra/terraform/azure/`.
+
+### Prerequisites
+
+- Azure CLI (`az`) configured with appropriate permissions
+- Terraform >= 1.5.0
+- Docker (for building images)
+- An existing Azure Storage Account for Terraform remote state (`tenantiq-tfstate-rg` / `tenantiqtfstate`)
+
+### Deploy
+
+```bash
+cd infra/terraform/azure
+terraform init
+terraform apply \
+  -var="db_admin_password=<your_db_password>" \
+  -var="jwt_secret=<your_jwt_secret>" \
+  -var="openai_api_key=<your_openai_key>" \
+  -var="qdrant_url=<your_qdrant_url>"
+```
+
+### Architecture
+
+```
+Internet
+   │
+   ▼
+Azure Container Apps (backend – Go)  ──► Azure PostgreSQL Flexible Server
+        │                            ──► Azure Cache for Redis
+        │                            ──► Azure Blob Storage (documents)
+        └──► Azure Container Apps (ai-service – Python)
+                    └──► Qdrant Cloud
+```
+
+### Azure Services Used
+
+| Service                           | Purpose                                        |
+|-----------------------------------|------------------------------------------------|
+| Azure Container Apps              | Serverless container orchestration             |
+| Azure Container Registry (ACR)    | Private Docker image registry                  |
+| Azure PostgreSQL Flexible Server  | Managed relational database (PostgreSQL 15)    |
+| Azure Cache for Redis             | Session cache and conversation memory          |
+| Azure Blob Storage                | Document and file storage                      |
+| Application Insights              | Distributed tracing and performance monitoring |
+| Log Analytics Workspace           | Centralised log aggregation (30-day retention) |
+| Azure Virtual Network             | Isolated network with app and db subnets       |
+
+### CI/CD Pipeline (Azure)
+
+The `.github/workflows/deploy-azure.yml` pipeline runs automatically on every push to `main`:
+
+1. **test** – Spins up the full Docker Compose stack and validates `/health` returns HTTP 200.
+2. **build-and-push** – Builds backend and ai-service images using Docker Buildx and pushes them to ACR tagged with the commit SHA.
+3. **deploy** – Runs `terraform init` and `terraform apply` in `infra/terraform/azure/`, passing image URIs as `TF_VAR` variables, then prints deployed Container App URLs.
+
+#### Required GitHub Secrets
+
+| Secret                       | Description                                  |
+|------------------------------|----------------------------------------------|
+| `AZURE_CLIENT_ID`            | Service principal application (client) ID    |
+| `AZURE_CLIENT_SECRET`        | Service principal client secret              |
+| `AZURE_TENANT_ID`            | Azure Active Directory tenant ID             |
+| `AZURE_SUBSCRIPTION_ID`      | Target Azure subscription ID                 |
+| `TF_VAR_db_admin_password`   | PostgreSQL Flexible Server admin password    |
+| `TF_VAR_jwt_secret`          | JWT signing secret for the backend service   |
+| `TF_VAR_openai_api_key`      | OpenAI API key for the AI service            |
+
+#### Required GitHub Variables (non-secret)
+
+| Variable      | Description                  |
+|---------------|------------------------------|
+| `QDRANT_URL`  | Qdrant Cloud cluster URL     |
