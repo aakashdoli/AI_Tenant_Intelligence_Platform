@@ -10,7 +10,7 @@ import (
 type Tenant struct {
 	ID        uuid.UUID      `json:"id" gorm:"type:uuid;primaryKey;default:gen_random_uuid()"`
 	Name      string         `json:"name" gorm:"not null"`
-	Slug      string         `json:"slug" gorm:"uniqueIndex;not null"`
+	Slug      string         `json:"slug" gorm:"not null"`
 	Plan      string         `json:"plan" gorm:"not null;default:'free'"`
 	IsActive  bool           `json:"is_active" gorm:"not null;default:true"`
 	Metadata  JSONB          `json:"metadata" gorm:"type:jsonb;not null;default:'{}'"`

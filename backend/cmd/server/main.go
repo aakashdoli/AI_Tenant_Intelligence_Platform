@@ -12,7 +12,6 @@ import (
 	"github.com/tenantiq/backend/internal/config"
 	"github.com/tenantiq/backend/internal/database"
 	"github.com/tenantiq/backend/internal/handlers"
-	"github.com/tenantiq/backend/internal/models"
 	"github.com/tenantiq/backend/internal/repositories"
 	"github.com/tenantiq/backend/internal/services"
 	"github.com/tenantiq/backend/middleware"
@@ -45,17 +44,6 @@ func main() {
 	redisClient, err := database.NewRedis(cfg)
 	if err != nil {
 		log.Fatal("Redis connection failed", zap.Error(err))
-	}
-
-	// ── Migrations ───────────────────────────────────────────────
-	if err := db.AutoMigrate(
-		&models.Tenant{},
-		&models.User{},
-		&models.Document{},
-		&models.Chat{},
-		&models.Message{},
-	); err != nil {
-		log.Fatal("Auto-migration failed", zap.Error(err))
 	}
 
 	// ── Repositories ─────────────────────────────────────────────

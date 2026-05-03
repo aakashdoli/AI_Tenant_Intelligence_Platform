@@ -19,9 +19,11 @@ docker compose up --build
 Services:
 
 - Frontend: http://localhost:3000
-- Go API: http://localhost:8080
-- AI service: http://localhost:8000
+- Go API: http://localhost:18080
+- AI service: http://localhost:18000
 - Qdrant: http://localhost:6333/dashboard
+- PostgreSQL: localhost:15432
+- Redis: localhost:6380
 
 ## Core APIs
 
