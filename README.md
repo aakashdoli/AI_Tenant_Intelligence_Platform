@@ -214,3 +214,54 @@ The `.github/workflows/deploy-azure.yml` pipeline runs automatically on every pu
 | Variable      | Description                  |
 |---------------|------------------------------|
 | `QDRANT_URL`  | Qdrant Cloud cluster URL     |
+
+---
+
+## Extensions
+
+Four production extensions were added on top of the base platform.
+
+### RDS Query Logging
+
+Every RAG query is persisted to a `query_logs` table in the existing RDS PostgreSQL instance (`tenantiq-db`).
+
+- Table columns: `id`, `query_text`, `retrieved_chunks`, `latency_ms`, `tokens_used`, `cost_usd`, `timestamp`
+- The table is created automatically on service startup via SQLAlchemy `create_all`.
+- DB credentials are stored in **AWS Secrets Manager** (`tenantiq/rds/credentials`) and injected into the ECS task at runtime. The ECS task execution role has `secretsmanager:GetSecretValue` permission.
+- New endpoint: `GET /api/v1/query-logs?limit=50` — returns recent log rows (newest first). Requires Cognito JWT.
+
+### Cognito Authentication
+
+A Cognito User Pool (`tenant-rag-users`) protects the AI service endpoints.
+
+- Terraform resources: `aws_cognito_user_pool`, `aws_cognito_user_pool_client` (no secret, for API use), `aws_cognito_user_pool_domain`.
+- Protected endpoints (require `Authorization: Bearer <token>`): `POST /api/v1/chat`, `POST /api/v1/ingest`, `GET /api/v1/query-logs`
+- Public endpoints (no auth): `GET /api/v1/health`, `GET /metrics`, `GET /api/v1/metrics/info`
+- JWT verification uses `python-jose` and validates against the Cognito JWKS endpoint. JWKS response is cached in process memory.
+- Terraform outputs: `cognito_user_pool_id`, `cognito_client_id`, `cognito_domain`.
+- Required env vars: `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_REGION`
+
+### Langfuse Observability
+
+Every RAG query is traced in [Langfuse](https://langfuse.com) with a structured span hierarchy.
+
+- Trace name: `rag-query`
+- Spans: `document-retrieval` (latency, chunks retrieved), `llm-generation` (latency, tokens, model), `ragas-evaluation`
+- Trace metadata: total latency, tokens used, estimated cost in USD
+- The `/api/v1/metrics/info` endpoint returns `{"observability": "langfuse", ...}` to signal the tracing backend.
+- Required env vars: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` (default: `https://cloud.langfuse.com`)
+
+### GitLab CI/CD
+
+`.gitlab-ci.yml` mirrors the GitHub Actions pipeline with native GitLab syntax.
+
+| Stage    | What it does                                                  |
+|----------|---------------------------------------------------------------|
+| `lint`   | Runs `flake8` on `ai-service/`                               |
+| `test`   | Spins up `docker compose` and health-checks `/api/v1/health` |
+| `build`  | Builds and pushes backend + ai-service images to ECR         |
+| `deploy` | `terraform apply`, forces new ECS deployments, waits stable  |
+
+`build` and `deploy` only run on the `main` branch.
+
+Required GitLab CI/CD variables: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ACCOUNT_ID`, plus all `TF_VAR_*` equivalents of the GitHub secrets listed above.

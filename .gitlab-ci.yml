@@ -1,0 +1,117 @@
+# GitLab CI/CD – mirrors .github/workflows/deploy.yml
+# Required GitLab CI/CD variables:
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION, AWS_ACCOUNT_ID
+#   TF_VAR_db_password, TF_VAR_jwt_secret, TF_VAR_openai_api_key
+#   TF_VAR_qdrant_url, TF_VAR_redis_url
+#   TF_VAR_langfuse_public_key, TF_VAR_langfuse_secret_key
+#   TF_VAR_cognito_domain_prefix
+
+stages:
+  - lint
+  - test
+  - build
+  - deploy
+
+variables:
+  ECR_REGISTRY: "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+  BACKEND_IMAGE: "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/tenantiq/backend"
+  AI_SERVICE_IMAGE: "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/tenantiq/ai-service"
+
+# ─────────────────────────────────────────────────────────────
+# lint – static analysis with flake8
+# ─────────────────────────────────────────────────────────────
+lint:
+  stage: lint
+  image: python:3.12-slim
+  script:
+    - pip install --quiet flake8
+    - flake8 ai-service/ --max-line-length=120 --exclude=ai-service/.venv,ai-service/__pycache__
+
+# ─────────────────────────────────────────────────────────────
+# test – spin up the full compose stack and hit /health
+# ─────────────────────────────────────────────────────────────
+test:
+  stage: test
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  before_script:
+    - apk add --no-cache curl
+    - docker info
+  script:
+    - docker compose up -d --build
+    - |
+      for i in $(seq 1 12); do
+        if curl -sf http://localhost:18000/api/v1/health > /dev/null; then
+          echo "Health check passed"
+          break
+        fi
+        echo "Waiting for ai-service... ($i/12)"
+        sleep 10
+      done
+    - curl -sf http://localhost:18000/api/v1/health
+  after_script:
+    - docker compose logs ai-service
+    - docker compose down
+
+# ─────────────────────────────────────────────────────────────
+# build – build images and push to ECR
+# ─────────────────────────────────────────────────────────────
+build:
+  stage: build
+  image: docker:24
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  before_script:
+    - apk add --no-cache aws-cli
+    - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" |
+      docker login --username AWS --password-stdin "$ECR_REGISTRY"
+  script:
+    - docker build -t "$BACKEND_IMAGE:$CI_COMMIT_SHA" -t "$BACKEND_IMAGE:latest" ./backend
+    - docker push "$BACKEND_IMAGE:$CI_COMMIT_SHA"
+    - docker push "$BACKEND_IMAGE:latest"
+    - docker build -t "$AI_SERVICE_IMAGE:$CI_COMMIT_SHA" -t "$AI_SERVICE_IMAGE:latest" ./ai-service
+    - docker push "$AI_SERVICE_IMAGE:$CI_COMMIT_SHA"
+    - docker push "$AI_SERVICE_IMAGE:latest"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+
+# ─────────────────────────────────────────────────────────────
+# deploy – terraform apply + force new ECS deployments
+# ─────────────────────────────────────────────────────────────
+deploy:
+  stage: deploy
+  image: hashicorp/terraform:1.8
+  before_script:
+    - apk add --no-cache aws-cli
+  script:
+    - cd infra/terraform
+    - terraform init
+    - >
+      terraform apply -auto-approve
+      -var="backend_image=${BACKEND_IMAGE}:${CI_COMMIT_SHA}"
+      -var="ai_service_image=${AI_SERVICE_IMAGE}:${CI_COMMIT_SHA}"
+    - aws ecs update-service
+      --cluster tenantiq-cluster
+      --service tenantiq-backend
+      --force-new-deployment
+      --region "$AWS_DEFAULT_REGION"
+      > /dev/null
+    - aws ecs update-service
+      --cluster tenantiq-cluster
+      --service tenantiq-ai-service
+      --force-new-deployment
+      --region "$AWS_DEFAULT_REGION"
+      > /dev/null
+    - aws ecs wait services-stable
+      --cluster tenantiq-cluster
+      --services tenantiq-backend tenantiq-ai-service
+      --region "$AWS_DEFAULT_REGION"
+  environment:
+    name: production
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'

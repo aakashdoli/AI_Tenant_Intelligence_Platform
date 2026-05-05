@@ -60,5 +60,15 @@ class Settings(BaseSettings):
     # Upload storage
     upload_storage_path: str = Field(default="./uploads")
 
+    # Cognito
+    cognito_user_pool_id: str = Field(default="")
+    cognito_client_id: str = Field(default="")
+    cognito_region: str = Field(default="eu-north-1")
+
+    # Langfuse
+    langfuse_public_key: str = Field(default="")
+    langfuse_secret_key: str = Field(default="")
+    langfuse_host: str = Field(default="https://cloud.langfuse.com")
+
 
 settings = Settings()

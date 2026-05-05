@@ -22,3 +22,23 @@ output "ecs_cluster" {
   description = "ECS cluster name"
   value       = aws_ecs_cluster.main.name
 }
+
+output "cognito_user_pool_id" {
+  description = "Cognito User Pool ID"
+  value       = aws_cognito_user_pool.main.id
+}
+
+output "cognito_client_id" {
+  description = "Cognito App Client ID (no secret, for API use)"
+  value       = aws_cognito_user_pool_client.api_client.id
+}
+
+output "cognito_domain" {
+  description = "Cognito hosted UI base URL"
+  value       = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.aws_region}.amazoncognito.com"
+}
+
+output "rds_secret_arn" {
+  description = "Secrets Manager ARN storing RDS credentials"
+  value       = aws_secretsmanager_secret.rds_credentials.arn
+}

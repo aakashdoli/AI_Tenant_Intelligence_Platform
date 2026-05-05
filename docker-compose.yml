@@ -164,6 +164,14 @@ services:
       RETRIEVAL_TOP_K: "10"
       RERANK_TOP_K: "5"
       MAX_MEMORY_TOKENS: "4000"
+      # Cognito auth (set real values for protected-endpoint testing)
+      COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-}
+      COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:-}
+      COGNITO_REGION: ${COGNITO_REGION:-eu-north-1}
+      # Langfuse observability
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-https://cloud.langfuse.com}
     ports:
       - "127.0.0.1:${AI_SERVICE_HOST_PORT:-18000}:8000"
     volumes:

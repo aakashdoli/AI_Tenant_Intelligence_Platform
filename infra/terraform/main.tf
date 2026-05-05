@@ -536,6 +536,42 @@ resource "aws_ecs_task_definition" "ai_service" {
         {
           name  = "ENVIRONMENT"
           value = "production"
+        },
+        {
+          name  = "POSTGRES_HOST"
+          value = split(":", aws_db_instance.postgres.endpoint)[0]
+        },
+        {
+          name  = "POSTGRES_PORT"
+          value = "5432"
+        },
+        {
+          name  = "POSTGRES_PASSWORD"
+          value = var.db_password
+        },
+        {
+          name  = "COGNITO_USER_POOL_ID"
+          value = aws_cognito_user_pool.main.id
+        },
+        {
+          name  = "COGNITO_CLIENT_ID"
+          value = aws_cognito_user_pool_client.api_client.id
+        },
+        {
+          name  = "COGNITO_REGION"
+          value = var.aws_region
+        },
+        {
+          name  = "LANGFUSE_PUBLIC_KEY"
+          value = var.langfuse_public_key
+        },
+        {
+          name  = "LANGFUSE_SECRET_KEY"
+          value = var.langfuse_secret_key
+        },
+        {
+          name  = "LANGFUSE_HOST"
+          value = "https://cloud.langfuse.com"
         }
       ]
 
@@ -624,4 +660,95 @@ resource "aws_ecs_service" "ai_service" {
   tags = {
     Project = "TenantIQ"
   }
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Secrets Manager – RDS Credentials
+# ──────────────────────────────────────────────────────────────────────────────
+resource "aws_secretsmanager_secret" "rds_credentials" {
+  name                    = "tenantiq/rds/credentials"
+  description             = "RDS PostgreSQL credentials for TenantIQ"
+  recovery_window_in_days = 7
+
+  tags = {
+    Project = "TenantIQ"
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "rds_credentials" {
+  secret_id = aws_secretsmanager_secret.rds_credentials.id
+  secret_string = jsonencode({
+    username = "tenantiq"
+    password = var.db_password
+    host     = split(":", aws_db_instance.postgres.endpoint)[0]
+    port     = 5432
+    dbname   = "tenantiq"
+  })
+}
+
+data "aws_iam_policy_document" "secrets_access" {
+  statement {
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.rds_credentials.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "secrets_access" {
+  name   = "tenantiq-secrets-access"
+  role   = aws_iam_role.ecs_task_execution.id
+  policy = data.aws_iam_policy_document.secrets_access.json
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Cognito – User Pool for tenant-rag-users
+# ──────────────────────────────────────────────────────────────────────────────
+resource "aws_cognito_user_pool" "main" {
+  name = "tenant-rag-users"
+
+  password_policy {
+    minimum_length    = 12
+    require_uppercase = true
+    require_lowercase = true
+    require_numbers   = true
+    require_symbols   = false
+  }
+
+  auto_verified_attributes = ["email"]
+
+  account_recovery_setting {
+    recovery_mechanism {
+      name     = "verified_email"
+      priority = 1
+    }
+  }
+
+  tags = {
+    Project = "TenantIQ"
+  }
+}
+
+resource "aws_cognito_user_pool_client" "api_client" {
+  name         = "tenant-rag-api-client"
+  user_pool_id = aws_cognito_user_pool.main.id
+
+  generate_secret     = false
+  explicit_auth_flows = ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"]
+
+  access_token_validity  = 1
+  id_token_validity      = 1
+  refresh_token_validity = 30
+
+  token_validity_units {
+    access_token  = "hours"
+    id_token      = "hours"
+    refresh_token = "days"
+  }
+
+  prevent_user_existence_errors = "ENABLED"
+}
+
+resource "aws_cognito_user_pool_domain" "main" {
+  domain       = var.cognito_domain_prefix
+  user_pool_id = aws_cognito_user_pool.main.id
 }

@@ -43,3 +43,22 @@ variable "ai_service_image" {
   type        = string
   default     = ""
 }
+
+variable "cognito_domain_prefix" {
+  description = "Unique domain prefix for the Cognito hosted UI (must be globally unique)"
+  type        = string
+  default     = "tenant-rag"
+}
+
+variable "langfuse_public_key" {
+  description = "Langfuse public key for observability tracing"
+  type        = string
+  default     = ""
+}
+
+variable "langfuse_secret_key" {
+  description = "Langfuse secret key for observability tracing"
+  type        = string
+  sensitive   = true
+  default     = ""
+}

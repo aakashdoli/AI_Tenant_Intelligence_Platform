@@ -29,6 +29,16 @@ async def lifespan(app: FastAPI):
     await redis.connect()
     app.state.redis = redis
 
+    # Create query_logs table if it does not exist
+    import app.db.query_log_model  # noqa: F401 — registers the model with Base
+    from app.db.postgres_client import engine, Base
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    # Warm up Langfuse client (no-op when keys are blank)
+    from app.observability.langfuse_client import get_langfuse
+    get_langfuse()
+
     log.info("All connections initialized — service ready")
     yield
 
@@ -54,7 +64,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Prometheus metrics
+# Prometheus metrics (public — no auth)
 Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 # API routes
